@@ -1,6 +1,6 @@
 # PHP2Shell: The Hartwell Breach (Web Server Compromise to Data Theft)
 
-**Analyst:** Jason Stokes · **Completed:** 8 November 2026 · **Platform:** Microsoft Sentinel (KQL)  
+**Analyst:** Jason Stokes · **Completed:** 8 November 2026 · **Revised:** 29 December 2026, after review by the scenario's author ([see corrections](#corrections-after-review)) · **Platform:** Microsoft Sentinel (KQL)  
 **[Full investigation report (PDF)](report/PHP2Shell-Hartwell-Breach-Investigation-Report.pdf)**
 
 > **Lab notice:** Threat hunt completed during my **LOG(N) Pacific internship** in the Cyber Range lab environment. The company (Hartwell Medical Group), its server and all log data are simulated. The attack models a critical PHP vulnerability in the `session.upload_progress` feature (CVE-2026-109618 / CVE-2026-109619 in the scenario) that allows remote code execution without a login.
@@ -9,11 +9,11 @@
 
 ## At a Glance
 
-**What happened:** An outside computer scanned a medical group's public website, then abused a bug in PHP, the programming language the website runs on, to plant a hidden file called `health-check.php`. That file was a **webshell**: a back door that runs any command the attacker sends through ordinary-looking web requests. Through it, the attacker looked around the server, read the database password from a settings file, copied the website's user accounts and password hashes, and sent the stolen data out hidden inside the webshell's own replies. They also tried to switch off the security monitoring and set up a scheduled task to keep their access.
+**What happened:** An outside computer scanned a medical group's public website, then abused a bug in PHP, the programming language the website runs on, to plant a hidden file called `health-check.php`. That file was a **webshell**: a back door that runs any command the attacker sends through ordinary-looking web requests. Through it, the attacker looked around the server, read the database password from a settings file, copied the website's user accounts and password hashes, and most likely sent the stolen data out hidden inside the webshell's own replies. They also left a ransom note, tried to switch off the security monitoring, and set up a scheduled task to keep their access.
 
-**What did not happen:** The monitoring kept running, the attacker never gained administrator ("root") access, and I found no sign that they moved on to any other computer. A colleague had suggested the attack spread across the network; the evidence did not support that.
+**What did not happen:** No files were encrypted, even though the ransom note claimed they were. The monitoring kept running, the attacker never gained administrator ("root") access, and I found no sign that they moved on to any other computer. A colleague had suggested the attack spread across the network; the evidence did not support that.
 
-**What I did:** I rebuilt the attack from seven log sources in Microsoft Sentinel using KQL. I proved what the attacker did, proved what they *failed* to do, showed how the stolen data left without any new network connection, and was explicit about what the logs could not show.
+**What I did:** I rebuilt the attack from seven log sources in Microsoft Sentinel using KQL. I proved what the attacker did, proved what they *failed* to do, showed how the stolen data most likely left without any new network connection, and was explicit about what the logs could not show.
 
 ## Key Results
 
@@ -26,16 +26,16 @@
 | **0** | signs of lateral movement, validated with a control so the empty result could be trusted |
 | **14** | MITRE ATT&CK techniques mapped |
 
-**Classification:** Confirmed compromise of one web server, with credential theft and data exfiltration. Contained to a single host.
+**Classification:** Confirmed compromise of one web server, with credential theft. Data exfiltration is probable but not proven: reply sizes support it, and reply contents are not logged. Contained to a single host.
 
 ## Skills Demonstrated
 
 `Microsoft Sentinel` · `KQL` · `Threat Hunting` · `Incident Response` · `Linux` · `Web Application Attacks` · `Sysmon for Linux` · `auditd` · `Zeek` · `MITRE ATT&CK`
 
-- Correlating one attacker across seven log tables, including tables with different column names and clock offsets
+- Correlating one attacker across seven log tables, including tables with different column names and a clock offset
 - Decoding the attacker's hidden commands (two layers: Base64, then ROT13)
 - Proving *negative* findings: monitoring was not disabled, no root access, no lateral movement
-- Measuring data theft from response sizes when the logs do not record content
+- Supporting a data theft finding with response sizes when the logs do not record content
 - Separating what the evidence proves from what it only suggests
 
 ---
@@ -64,15 +64,15 @@ flowchart LR
 | Step | Time (UTC) | What happened |
 |---|---|---|
 | 1. Reconnaissance | earlier | Nmap scans the website: 1,419 requests from one external address |
-| 2. Initial access | 04:34 | Fake file uploads trigger the PHP bug; `health-check.php` goes from "not found" to working in 11 seconds |
-| 3. Execution | 04:36 onward | Commands arrive in a hidden web header and run as `www-data` |
+| 2. Initial access | 04:34; uploads 13:53 to 13:57 | `health-check.php` goes from "not found" to working in 11 seconds; fake file uploads that trigger the PHP bug are recorded at 13:53:35 to 13:57:00 |
+| 3. Execution | 04:36 onward | Commands run as `www-data`; one of the first leaves a ransom note, `NOTICE.txt` (04:37:19) |
 | 4. Discovery | 12:22 to 12:25 | The attacker maps the network and checks for 9 security tools, finding 3 |
 | 5. Credential theft | 12:24 | Database password read from `wp-config.php`; website accounts and password hashes read from the database |
 | 6. Defense evasion (failed) | 12:26 and 14:13 to 14:14 | Attempts to stop Sysmon, auditd and the Splunk forwarder |
 | 7. Persistence | 12:25 and 14:15 to 14:16 | A hidden program in memory-backed storage plus a scheduled task every 5 minutes |
-| 8. Exfiltration | 14:14 to 14:15 | Settings file and user table encoded and returned in webshell replies |
+| 8. Exfiltration (probable) | 14:14 to 14:15 | Settings file and user table encoded; the matching webshell replies are much larger |
 
-*Times come from the process log (Sysmon) and web access log, which agree with each other. Two other tables run on different clocks; see [What the Evidence Can't Show](#what-the-evidence-cant-show).*
+*Times come from the process log (Sysmon), the web access log and the network capture (Zeek), which share one clock. Only the web error log runs 4 hours behind.*
 
 ---
 
@@ -104,7 +104,7 @@ HartwellApache_CL
 
 ### 2. How the attacker got in
 
-PHP logged the same three session warnings 25 times, all at "Request Startup", before any website code ran. That led to PHP's `session.upload_progress` feature, which only activates for file uploads. The network capture confirmed it: the attacker sent **8 file-upload style requests** (`multipart/form-data`), three of them carrying the tell-tale marker `----0x4148php2shell`. Eleven seconds after the first request for `health-check.php` returned "not found", the same request returned "OK": the webshell now existed.
+PHP logged the same three session warnings 25 times, all at "Request Startup", before any website code ran. That led to PHP's `session.upload_progress` feature, which only activates for file uploads. The network capture confirmed it: the attacker sent **8 file-upload style requests** (`multipart/form-data`), three of them carrying the tell-tale marker `----0x4148php2shell`. Eleven seconds after the first request for `health-check.php` returned "not found", the same request returned "OK": the webshell now existed. Once the error log's 4-hour offset is corrected, its warning bursts fall at 12:18 to 12:19 and 13:53 to 13:57, and the second burst matches the upload requests Zeek recorded at 13:53:35 to 13:57:00 to the second.
 
 ![Attacker requests by method and content type](screenshots/04-s2q2-method-content-type.png)
 
@@ -244,9 +244,13 @@ The attacker downloaded a program into `/dev/shm/.cache-helper`, started it in t
 
 ![Implant download, launch and cron job](screenshots/21-s7q2-implant-commands.png)
 
-### 9. How the data left
+### 9. A ransom note with nothing behind it
 
-There was no separate transfer. The attacker converted the settings file and the user table to Base64 on the server, and the webshell simply returned that text as its reply. The web access log does not record reply content, but it does record reply size: the two replies at the exact seconds of the encoding commands were **4,004** and **1,240** bytes, against **196 to 351** bytes for every other reply in the same two minutes.
+One of the six POST requests to the webshell, at 04:37:19, wrote a file called `/var/www/html/NOTICE.txt` into the website's folder, and the attacker read it back at 14:16:23. The note claims the files were encrypted. No encryption command ran anywhere in the attacker's activity, so the claim is false: nothing was encrypted. A note like this is meant to pressure a victim into paying, and confirming whether the claim is true is a key part of the response.
+
+### 10. How the data most likely left
+
+There was no separate transfer. The attacker converted the settings file and the user table to Base64 on the server, and the webshell simply returned that text as its reply. The web access log does not record reply content, but it does record reply size: the two replies at the exact seconds of the encoding commands were **4,004** and **1,240** bytes, against **196 to 351** bytes for every other reply in the same two minutes. That makes theft probable, but the contents were never seen, so it is not proven.
 
 ![Webshell reply sizes around the encoding commands](screenshots/22-s8q1-webshell-response-sizes.png)
 
@@ -274,7 +278,7 @@ HartwellApache_CL
 
 </details>
 
-### 10. Testing the lateral movement claim
+### 11. Testing the lateral movement claim
 
 I searched every program the attacker's account started for 9 remote-access and file-transfer tools (`ssh`, `scp`, `sftp`, `rsync`, `nc`, `ncat`, `netcat`, `socat`, `telnet`) and searched every command for another address on the internal network. **None appeared.** An empty result can simply mean a broken query, so each search included a known positive as a control (`curl` and `127.0.0.1`, which the attacker did use). Both controls appeared, so the empty result is real.
 
@@ -305,14 +309,14 @@ The attacker did look for neighbours (`ip neigh`) and SSH keys, but never used e
 
 ## What the Evidence Can't Show
 
-The process log records which commands ran, not what they printed, and the web log records reply sizes, not contents. So the stolen hashes and file contents were never seen directly; the theft is supported by matching times and reply sizes. Whether the scheduled back door ever actually ran, and why the implant was later replaced with a copy of a harmless system program, were not established. The web error log and network capture use clocks that do not match the other sources, so exact times in this write-up come only from the process and access logs, which agree.
+The process log records which commands ran, not what they printed, and the web log records reply sizes, not contents. So the stolen hashes and file contents were never seen directly; the theft is supported by matching times and reply sizes, which makes it probable, not proven. Whether the scheduled back door ever actually ran, and why the implant was later replaced with a copy of a harmless system program, were not established. The web error log runs 4 hours behind the other sources; its times in this write-up are corrected.
 
 ---
 
 ## Recommendations
 
 1. **Contain:** isolate `debian13` from the network but keep it powered on, and capture its memory first, because the implant lives in memory-backed storage and is lost on restart.
-2. **Remove the attacker's access:** delete `health-check.php`, the `www-data` cron entries and `/dev/shm/.cache-helper` after evidence is preserved.
+2. **Remove the attacker's access:** delete `health-check.php`, `NOTICE.txt`, the `www-data` cron entries and `/dev/shm/.cache-helper` after evidence is preserved. Tell the business that the note's encryption claim is false.
 3. **Reset credentials:** change the database password, replace the WordPress secret keys, and reset every website user's password, since the hashes may have left the server.
 4. **Fix the way in:** disable PHP session upload progress (the documented mitigation) and apply PHP security updates.
 5. **Detect it next time:** alert when the web server account starts a command shell, and when anyone runs `systemctl stop` against monitoring services.
@@ -351,6 +355,7 @@ HartwellSysmon_CL
 | `/var/www/html/health-check.php` | File | Webshell, preserve then remove |
 | `X-HMG-Debug` | HTTP header | Webshell command channel, alert on it |
 | `----0x4148php2shell` | Upload boundary | Exploit marker, alert on it |
+| `/var/www/html/NOTICE.txt` | File | Ransom note (false encryption claim), preserve then remove |
 | `/dev/shm/.cache-helper` | File | Implant, preserve then remove |
 | `*/5 * * * * /dev/shm/.cache-helper` | Cron entry (www-data) | Persistence, remove |
 | `wpuser` | Database account | Password exposed, rotate |
@@ -369,7 +374,7 @@ HartwellSysmon_CL
 | Defense Evasion | T1027, Obfuscated Files or Information · T1562.001, Impair Defenses: Disable or Modify Tools (attempted, failed) · T1036.005, Masquerading: Match Legitimate Name or Location |
 | Discovery | T1016, System Network Configuration Discovery · T1518.001, Security Software Discovery |
 | Credential Access | T1552.001, Unsecured Credentials: Credentials In Files · T1555, Credentials from Password Stores |
-| Exfiltration | T1041, Exfiltration Over C2 Channel |
+| Exfiltration | T1041, Exfiltration Over C2 Channel (probable) |
 | Lateral Movement | T1021, Remote Services: **ruled out** |
 
 </details>
@@ -380,9 +385,22 @@ HartwellSysmon_CL
 
 - **Trying is not succeeding.** The attacker ran commands to stop monitoring, but the logs that kept arriving afterward proved those commands failed.
 - **An empty result needs a control.** "No lateral movement" only counts because the same query found the one tool the attacker did use.
-- **When content is missing, measure something else.** Reply sizes proved the data theft even though the logs never stored the data.
+- **When content is missing, measure something else, and say how strong it is.** Reply sizes made the data theft probable even though the logs never stored the data.
 - **Low privilege limits damage.** Running the website as a restricted account stopped the attacker from disabling monitoring or reaching system passwords.
 - **Separate proof from inference.** Every finding in this write-up says which it is.
+- **Check a clock against a shared event before calling it offset.** One event recorded by two tables settles it.
+
+## Corrections After Review
+
+The scenario's author, who built and ran this attack, reviewed my original report on 19 November 2026 and compared it with his attack log. I made three corrections:
+
+| Original report | Correction |
+|---|---|
+| The summary called the data theft confirmed. | Reply contents are not logged, so the theft is **probable, not proven**. The summary now matches the evidence limits. |
+| The network capture (Zeek) was said to run about 1 hour 40 minutes late, so the exploitation time was left out. | Zeek shares the Sysmon clock: its first decoded command (14:01:23) falls in the same minute as the attacker's second round. Only the web error log is offset. The upload requests are now dated 13:53:35 to 13:57:00. |
+| A ransom note was missed. | A POST at 04:37:19 wrote `NOTICE.txt`, read back at 14:16:23. It claims encryption, but no encryption command ran. |
+
+What I changed in my method: write the summary last so it says no more than the limits allow, line up one event that two tables both record before calling either one offset, and read the address of every webshell request, not only the ones the network capture decodes.
 
 ## Evidence
 
